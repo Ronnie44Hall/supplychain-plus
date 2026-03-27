@@ -64,6 +64,40 @@ enum PaymentMethod {
   CASH_ON_DELIVERY
 }
 
+enum ScmAccountRole {
+  OPERATIONS_ADMIN
+  SUPPLIER
+  RETAILER
+  WAREHOUSE_OFFICER
+}
+
+enum ScmPartnerType {
+  SUPPLIER
+  RETAILER
+}
+
+enum ScmOrderStatus {
+  PROCESSING
+  AWAITING_DISPATCH
+  DISPATCHED
+  DELIVERED
+}
+
+enum ScmCashoutMethod {
+  MPESA_PAYBILL
+  MPESA_TILL
+  BANK_KCB
+  BANK_EQUITY
+  BANK_FAMILY
+}
+
+enum ScmCashoutStatus {
+  SUBMITTED
+  REVIEWED
+  COMPLETED
+  REJECTED
+}
+
 model User {
   id            String         @id @default(cuid())
   name          String
@@ -245,3 +279,135 @@ model AdminAuditLog {
   user       User     @relation(fields: [userId], references: [id])
 }
 
+model ScmAccount {
+  id           String         @id @default(cuid())
+  name         String
+  email        String         @unique
+  phone        String?
+  organization String
+  role         ScmAccountRole
+  passwordHash String
+  active       Boolean        @default(true)
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  inventoryUpdates ScmInventoryItem[] @relation("ScmInventoryUpdatedBy")
+  ordersCreated    ScmOrder[]         @relation("ScmOrderCreatedBy")
+  partnersCreated  ScmPartner[]       @relation("ScmPartnerCreatedBy")
+  cashoutsCreated  ScmCashout[]       @relation("ScmCashoutCreatedBy")
+  activityLogs     ScmActivityLog[]
+  notifications    ScmNotification[]
+
+  @@index([email, role])
+}
+
+model ScmInventoryItem {
+  id            String      @id @default(cuid())
+  name          String
+  sku           String      @unique
+  category      String
+  stockLevel    Int
+  reorderPoint  Int
+  priceKsh      Decimal     @db.Decimal(12, 2)
+  location      String
+  imageUrl      String
+  lastUpdated   DateTime    @default(now())
+  updatedById   String?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  updatedBy     ScmAccount? @relation("ScmInventoryUpdatedBy", fields: [updatedById], references: [id])
+
+  @@index([stockLevel, reorderPoint])
+}
+
+model ScmPartner {
+  id           String         @id @default(cuid())
+  name         String
+  type         ScmPartnerType
+  region       String
+  activeOrders Int            @default(0)
+  contact      String
+  createdById  String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  createdBy    ScmAccount?    @relation("ScmPartnerCreatedBy", fields: [createdById], references: [id])
+  orders       ScmOrder[]
+
+  @@index([type, region])
+}
+
+model ScmOrder {
+  id                  String         @id @default(cuid())
+  orderNumber         String         @unique
+  partnerId           String
+  product             String
+  quantity            Int
+  status              ScmOrderStatus @default(PROCESSING)
+  totalKsh            Decimal        @db.Decimal(12, 2)
+  requestedAt         DateTime       @default(now())
+  fulfillmentLocation String
+  deliveryLocation    String?
+  receivingContact    String?
+  settlementMethod    String?
+  priorityDispatch    Boolean        @default(false)
+  routeCode           String?
+  distributionStage   String         @default("Order Received")
+  assignedCourier     String?
+  estimatedDeliveryAt DateTime?
+  lastTrackedAt       DateTime?
+  createdById         String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+  partner             ScmPartner     @relation(fields: [partnerId], references: [id])
+  createdBy           ScmAccount?    @relation("ScmOrderCreatedBy", fields: [createdById], references: [id])
+
+  @@index([status, requestedAt])
+}
+
+model ScmCashout {
+  id           String           @id @default(cuid())
+  reference    String           @unique
+  method       ScmCashoutMethod
+  amountKsh    Decimal          @db.Decimal(12, 2)
+  accountName  String
+  destination  String
+  note         String
+  status       ScmCashoutStatus @default(COMPLETED)
+  simulated    Boolean          @default(true)
+  createdById  String?
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+  createdBy    ScmAccount?      @relation("ScmCashoutCreatedBy", fields: [createdById], references: [id])
+
+  @@index([method, createdAt])
+}
+
+model ScmActivityLog {
+  id          String      @id @default(cuid())
+  actorId     String?
+  action      String
+  entityType  String
+  entityId    String
+  description String
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+  actor       ScmAccount? @relation(fields: [actorId], references: [id])
+
+  @@index([entityType, createdAt])
+  @@index([actorId, createdAt])
+}
+
+model ScmNotification {
+  id          String      @id @default(cuid())
+  accountId   String?
+  title       String
+  message     String
+  type        String
+  severity    String
+  read        Boolean     @default(false)
+  metadata    Json?
+  createdAt   DateTime    @default(now())
+  account     ScmAccount? @relation(fields: [accountId], references: [id])
+
+  @@index([type, createdAt])
+  @@index([accountId, createdAt])
+}

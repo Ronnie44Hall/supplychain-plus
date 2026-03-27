@@ -4,21 +4,20 @@ type DashboardShellProps = {
 
 const navItems = [
   "Overview",
-  "Users",
-  "Vendors",
-  "Catalog",
+  "Staff",
+  "Inventory",
   "Orders",
-  "Refunds",
-  "Promotions",
-  "Support"
+  "Partners",
+  "Cashouts",
+  "Alerts"
 ];
 
 export function DashboardShell({ children }: DashboardShellProps) {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <p className="muted">Marketplace Control</p>
-        <h1>Admin Console</h1>
+        <p className="muted">SupplyChain-Plus</p>
+        <h1>Operations Console</h1>
         <nav>
           {navItems.map((item) => (
             <p key={item}>{item}</p>
@@ -29,4 +28,3 @@ export function DashboardShell({ children }: DashboardShellProps) {
     </div>
   );
 }
-

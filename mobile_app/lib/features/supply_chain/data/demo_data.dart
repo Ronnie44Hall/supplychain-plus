@@ -66,27 +66,51 @@ final List<InventoryItem> inventoryItems = [
 final List<SupplyOrder> supplyOrders = [
   SupplyOrder(
     id: 'PO-1048',
+    orderNumber: 'PO-1048',
     partnerName: 'Nairobi Retail Hub',
+    product: 'Cooking Oil 5L',
     status: 'Processing',
     totalKsh: 48500,
     requestedAt: 'Mar 6, 2026',
     items: 14,
+    fulfillmentLocation: 'Warehouse A',
+    routeCode: 'RT-WARE-NAI-14',
+    distributionStage: 'Queued for dispatch',
+    assignedCourier: 'Metro Dispatch Unit',
+    estimatedDeliveryAt: 'Mar 7, 2026, 08:00',
+    lastTrackedAt: 'Mar 6, 2026, 11:20',
   ),
   SupplyOrder(
     id: 'PO-1049',
+    orderNumber: 'PO-1049',
     partnerName: 'Metro Wholesalers',
+    product: 'Rice 2KG Pack',
     status: 'Awaiting Dispatch',
     totalKsh: 72900,
     requestedAt: 'Mar 6, 2026',
     items: 21,
+    fulfillmentLocation: 'Warehouse B',
+    routeCode: 'RT-WARE-KIA-21',
+    distributionStage: 'In transit to delivery point',
+    assignedCourier: 'Regional Fleet Desk',
+    estimatedDeliveryAt: 'Mar 7, 2026, 10:00',
+    lastTrackedAt: 'Mar 6, 2026, 12:15',
   ),
   SupplyOrder(
     id: 'PO-1050',
+    orderNumber: 'PO-1050',
     partnerName: 'Westlands Mini Mart',
+    product: 'Bath Soap Carton',
     status: 'Delivered',
     totalKsh: 12600,
     requestedAt: 'Mar 5, 2026',
     items: 6,
+    fulfillmentLocation: 'Warehouse C',
+    routeCode: 'RT-WARE-MOM-6',
+    distributionStage: 'Delivered and confirmed',
+    assignedCourier: 'Coastline Logistics',
+    estimatedDeliveryAt: 'Mar 6, 2026, 09:30',
+    lastTrackedAt: 'Mar 6, 2026, 09:40',
   ),
 ];
 
@@ -128,4 +152,3 @@ final List<StockAlert> stockAlerts = inventoryItems
       ),
     )
     .toList();
-

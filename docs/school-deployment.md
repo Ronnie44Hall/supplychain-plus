@@ -1,4 +1,4 @@
-# SupplySync SCM Deployment Notes
+# SupplyChain-Plus Deployment Notes
 
 ## Current Deliverables
 
@@ -20,11 +20,14 @@ The mobile app now uses a backend API for:
 - login
 - registration
 - inventory updates
+- inventory item creation
 - order creation
+- order status updates
 - checkout approval
 - partner onboarding
 - partner messaging
-- dummy cashout
+- simulated cashout
+- staff activity and report exports
 
 For BlueStacks or any other Android installation to work properly, the backend must be reachable from the app.
 
@@ -120,7 +123,7 @@ Optional:
 
 1. Open BlueStacks.
 2. Drag and drop `app-release.apk` into BlueStacks, or use its APK install option.
-3. Launch `SupplySync SCM`.
+3. Launch `SupplyChain-Plus`.
 
 ## Recommendation For School Demo
 
@@ -130,6 +133,18 @@ The safest path is:
 2. Rebuild the APK with your laptop IP as `API_BASE_URL`.
 3. Install that APK into BlueStacks.
 4. Test login and one inventory/order flow before presentation.
+
+## Simulated Payment Coverage
+
+Cashout remains simulation-only. The app now supports demo payout flows for:
+
+- M-Pesa Paybill
+- M-Pesa Till Number
+- KCB Bank
+- Equity Bank
+- Family Bank
+
+No real mobile money or bank integration is executed.
 
 ## Quick Tunnel Note
 

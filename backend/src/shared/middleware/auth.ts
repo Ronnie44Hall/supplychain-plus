@@ -9,10 +9,18 @@ export type AuthUser = {
   email: string;
 };
 
+export type ScmAuthUser = {
+  sub: string;
+  role: "Operations Admin" | "Supplier" | "Retailer" | "Warehouse Officer";
+  email: string;
+  scope: "SCM";
+};
+
 declare global {
   namespace Express {
     interface Request {
       auth?: AuthUser;
+      scmAuth?: ScmAuthUser;
     }
   }
 }
@@ -41,3 +49,31 @@ export function requireRole(...roles: AuthUser["role"][]) {
   };
 }
 
+export function requireScmAuth(request: Request, _response: Response, next: NextFunction) {
+  const header = request.headers.authorization;
+  if (!header?.startsWith("Bearer ")) {
+    return next(new ApiError(401, "UNAUTHENTICATED", "Missing bearer token."));
+  }
+
+  try {
+    const payload = jwt.verify(header.replace("Bearer ", ""), env.JWT_ACCESS_SECRET) as ScmAuthUser;
+    if (payload.scope !== "SCM") {
+      return next(new ApiError(401, "INVALID_TOKEN", "SCM access token is invalid."));
+    }
+
+    request.scmAuth = payload;
+    return next();
+  } catch {
+    return next(new ApiError(401, "INVALID_TOKEN", "Access token is invalid or expired."));
+  }
+}
+
+export function requireScmRole(...roles: ScmAuthUser["role"][]) {
+  return (request: Request, _response: Response, next: NextFunction) => {
+    if (!request.scmAuth || !roles.includes(request.scmAuth.role)) {
+      return next(new ApiError(403, "FORBIDDEN", "You do not have permission to perform this action."));
+    }
+
+    return next();
+  };
+}

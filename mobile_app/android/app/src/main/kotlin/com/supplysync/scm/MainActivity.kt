@@ -1,4 +1,4 @@
-package com.example.marketplace_mobile
+package com.supplysync.scm
 
 import io.flutter.embedding.android.FlutterActivity
 

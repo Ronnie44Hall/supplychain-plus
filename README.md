@@ -5,7 +5,7 @@ Production-oriented scaffold for a multi-vendor marketplace platform with:
 - `backend`: Node.js + TypeScript + Express clean-architecture API
 - `admin`: Next.js admin and operations dashboard
 - `mobile_app`: Flutter customer and vendor application foundation
-- `infra`: Docker, CI/CD, monitoring, and deployment assets
+- `infra`: CI/CD, monitoring, and deployment assets
 
 ## Architecture
 
@@ -51,7 +51,6 @@ Each module owns its API surface, services, repository contracts, and infrastruc
 |-- admin/
 |-- mobile_app/
 |-- infra/
-|-- docker-compose.yml
 `-- .env.example
 ```
 
@@ -75,7 +74,7 @@ Each module owns its API surface, services, repository contracts, and infrastruc
 
 ## Operations
 
-- Dockerized local stack
+- Local PostgreSQL-backed development setup
 - GitHub Actions CI pipeline
 - Prometheus scraping target
 - Grafana dashboards ready to attach
@@ -90,4 +89,3 @@ The scaffold is production-minded, but it is still a foundation. To ship to prod
 3. Integrate real payment, SMS, email, and push credentials.
 4. Connect object storage, CDN, and search index.
 5. Add comprehensive automated tests per module.
-

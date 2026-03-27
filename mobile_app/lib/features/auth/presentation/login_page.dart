@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../supply_chain/presentation/supply_chain_app_shell.dart';
@@ -22,17 +23,6 @@ class DemoAccount {
   final String password;
 }
 
-final List<DemoAccount> demoAccounts = [
-  const DemoAccount(
-    name: 'Operations Admin',
-    email: 'operations@supplysync.co.ke',
-    phone: '+254700100200',
-    organization: 'SupplySync SCM',
-    role: 'Operations Admin',
-    password: 'SupplySync@2026',
-  ),
-];
-
 class LoginPage extends StatefulWidget {
   const LoginPage({super.key});
 
@@ -42,17 +32,55 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   final _formKey = GlobalKey<FormState>();
-  final _emailController = TextEditingController(text: 'operations@supplysync.co.ke');
-  final _passwordController = TextEditingController(text: 'SupplySync@2026');
-  String _role = 'Operations Admin';
+  final _emailController = TextEditingController();
+  final _passwordController = TextEditingController();
+  String _role = 'Retailer';
   bool _obscurePassword = true;
   bool _submitting = false;
+  bool _rememberMe = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSavedCredentials();
+    _restoreSession();
+  }
 
   @override
   void dispose() {
     _emailController.dispose();
     _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _loadSavedCredentials() async {
+    final preferences = await SharedPreferences.getInstance();
+    final remember = preferences.getBool('remember_me') ?? false;
+    if (!remember || !mounted) return;
+
+    setState(() {
+      _rememberMe = true;
+      _emailController.text = preferences.getString('remember_email') ?? '';
+      _passwordController.text = preferences.getString('remember_password') ?? '';
+      _role = preferences.getString('remember_role') ?? _role;
+    });
+  }
+
+  Future<void> _restoreSession() async {
+    final api = context.read<ApiClient>();
+    await api.restoreSession();
+    final session = await api.getSavedSession();
+    if (session == null || !mounted) return;
+
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => SupplyChainAppShell(
+          role: session['role']!,
+          userName: session['userName']!,
+          organization: session['organization']!,
+        ),
+      ),
+    );
   }
 
   @override
@@ -65,7 +93,7 @@ class _LoginPageState extends State<LoginPage> {
         children: [
           const _AuthHero(
             title: 'Welcome back',
-            body: 'Sign in as supplier, retailer, warehouse officer, or operations admin.',
+            body: 'Sign in with the account you created as supplier, retailer, warehouse officer, or operations admin.',
           ),
           const SizedBox(height: 18),
           Form(
@@ -127,6 +155,14 @@ class _LoginPageState extends State<LoginPage> {
                       child: Text(_submitting ? 'Signing In...' : 'Continue to Dashboard'),
                     ),
                   ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _rememberMe,
+                    onChanged: (value) => setState(() => _rememberMe = value ?? false),
+                    title: const Text('Remember me'),
+                    subtitle: const Text('Keep my credentials on this phone for faster sign in.'),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
                   TextButton(
                     onPressed: () => _showMessage('Password reset instructions sent.'),
                     child: const Text('Forgot password?'),
@@ -146,7 +182,7 @@ class _LoginPageState extends State<LoginPage> {
               children: [
                 const Expanded(
                   child: Text(
-                    'Need a new supplier or retailer account?',
+                    'New user? Register with your own credentials, then sign in to your role workspace.',
                     style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
@@ -177,7 +213,7 @@ class _LoginPageState extends State<LoginPage> {
       _role = account.role;
     });
 
-    _showMessage('Account created and signed in as ${account.name}.');
+    _showMessage('Account created. Sign in with your new credentials as ${account.role}.');
   }
 
   void _submitLogin() {
@@ -199,12 +235,24 @@ class _LoginPageState extends State<LoginPage> {
         },
       );
 
+      final accessToken = response.data['data']['accessToken'] as String;
       final user = response.data['data']['user'] as Map<String, dynamic>;
+      await api.saveSession(
+        accessToken: accessToken,
+        userName: user['name'] as String,
+        role: user['role'] as String,
+        organization: (user['organization'] as String?) ?? 'SupplyChain-Plus',
+      );
+      await _syncRememberMe();
       _showMessage('Welcome ${user['name']}. Dashboard access granted.');
       if (mounted) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(
-            builder: (_) => const SupplyChainAppShell(),
+            builder: (_) => SupplyChainAppShell(
+              role: user['role'] as String,
+              userName: user['name'] as String,
+              organization: (user['organization'] as String?) ?? 'SupplyChain-Plus',
+            ),
           ),
         );
       }
@@ -222,6 +270,23 @@ class _LoginPageState extends State<LoginPage> {
       labelText: label,
       prefixIcon: Icon(icon),
     );
+  }
+
+  Future<void> _syncRememberMe() async {
+    final preferences = await SharedPreferences.getInstance();
+
+    if (_rememberMe) {
+      await preferences.setBool('remember_me', true);
+      await preferences.setString('remember_email', _emailController.text.trim().toLowerCase());
+      await preferences.setString('remember_password', _passwordController.text);
+      await preferences.setString('remember_role', _role);
+      return;
+    }
+
+    await preferences.remove('remember_me');
+    await preferences.remove('remember_email');
+    await preferences.remove('remember_password');
+    await preferences.remove('remember_role');
   }
 
   void _showMessage(String message) {
@@ -246,6 +311,7 @@ class _RegisterPageState extends State<RegisterPage> {
   String _role = 'Retailer';
   bool _obscurePassword = true;
   bool _submitting = false;
+  bool _rememberMe = true;
 
   @override
   void dispose() {
@@ -267,7 +333,7 @@ class _RegisterPageState extends State<RegisterPage> {
         children: [
           const _AuthHero(
             title: 'Create a new account',
-            body: 'Register supplier, retailer, or warehouse staff with role-based access to operations.',
+            body: 'Create your own supply chain account and choose the role you want to use in the app.',
           ),
           const SizedBox(height: 18),
           Form(
@@ -317,6 +383,7 @@ class _RegisterPageState extends State<RegisterPage> {
                     initialValue: _role,
                     decoration: _inputDecoration('Account type', Icons.group_outlined),
                     items: const [
+                      DropdownMenuItem(value: 'Operations Admin', child: Text('Operations Admin')),
                       DropdownMenuItem(value: 'Retailer', child: Text('Retailer')),
                       DropdownMenuItem(value: 'Supplier', child: Text('Supplier')),
                       DropdownMenuItem(value: 'Warehouse Officer', child: Text('Warehouse Officer')),
@@ -347,6 +414,14 @@ class _RegisterPageState extends State<RegisterPage> {
                       child: Text(_submitting ? 'Creating Account...' : 'Create Account'),
                     ),
                   ),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: _rememberMe,
+                    onChanged: (value) => setState(() => _rememberMe = value ?? true),
+                    title: const Text('Remember me'),
+                    subtitle: const Text('Save these credentials on this phone after registration.'),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
                 ],
               ),
             ),
@@ -367,7 +442,7 @@ class _RegisterPageState extends State<RegisterPage> {
     try {
       final email = _emailController.text.trim().toLowerCase();
       final api = context.read<ApiClient>();
-      await api.post(
+      final response = await api.post(
         '/scm/auth/register',
         data: {
           'name': _nameController.text.trim(),
@@ -378,7 +453,8 @@ class _RegisterPageState extends State<RegisterPage> {
           'password': _passwordController.text,
         },
       );
-
+      final accessToken = response.data['data']['accessToken'] as String;
+      final user = response.data['data']['user'] as Map<String, dynamic>;
       final account = DemoAccount(
         name: _nameController.text.trim(),
         email: email,
@@ -388,8 +464,32 @@ class _RegisterPageState extends State<RegisterPage> {
         password: _passwordController.text,
       );
 
+      await api.saveSession(
+        accessToken: accessToken,
+        userName: user['name'] as String,
+        role: user['role'] as String,
+        organization: (user['organization'] as String?) ?? account.organization,
+      );
+
+      if (_rememberMe) {
+        final preferences = await SharedPreferences.getInstance();
+        await preferences.setBool('remember_me', true);
+        await preferences.setString('remember_email', email);
+        await preferences.setString('remember_password', _passwordController.text);
+        await preferences.setString('remember_role', _role);
+      }
+
       if (!mounted) return;
-      Navigator.of(context).pop(account);
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute<void>(
+          builder: (_) => SupplyChainAppShell(
+            role: user['role'] as String,
+            userName: user['name'] as String,
+            organization: (user['organization'] as String?) ?? account.organization,
+          ),
+        ),
+        (route) => false,
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

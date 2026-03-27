@@ -1,14 +1,24 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import '../../auth/presentation/login_page.dart';
 import '../../../core/network/api_client.dart';
-import '../data/demo_data.dart';
 import '../domain/models.dart';
 
 class SupplyChainAppShell extends StatefulWidget {
-  const SupplyChainAppShell({super.key});
+  const SupplyChainAppShell({
+    super.key,
+    required this.role,
+    required this.userName,
+    required this.organization,
+  });
+
+  final String role;
+  final String userName;
+  final String organization;
 
   @override
   State<SupplyChainAppShell> createState() => _SupplyChainAppShellState();
@@ -25,18 +35,287 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   late List<InventoryItem> _inventory;
   late List<SupplyOrder> _orders;
   late List<Partner> _partners;
+  late List<CashoutRecord> _cashouts;
+  late List<CashoutOption> _cashoutOptions;
+  late List<SupplyNotification> _notifications;
+  Timer? _liveRefreshTimer;
   bool _loading = true;
+  bool _liveSyncing = false;
   String? _loadError;
+  DateTime? _lastSyncAt;
+
+  bool get _isAdmin => widget.role == 'Operations Admin';
+  bool get _isSupplier => widget.role == 'Supplier';
+  bool get _isRetailer => widget.role == 'Retailer';
+  bool get _isWarehouseOfficer => widget.role == 'Warehouse Officer';
+
+  bool get _canViewInventory => _isAdmin || _isSupplier || _isWarehouseOfficer;
+  bool get _canViewPartners => _isAdmin || _isRetailer;
+  bool get _canManageCashout => _isAdmin || _isSupplier;
+  bool get _canRegisterUsers => _isAdmin;
+
+  String get _roleHeadline => switch (widget.role) {
+        'Operations Admin' => 'Operations command center',
+        'Supplier' => 'Supplier fulfillment workspace',
+        'Retailer' => 'Retailer replenishment workspace',
+        'Warehouse Officer' => 'Warehouse control workspace',
+        _ => 'Supply chain workspace',
+      };
+
+  String get _roleBody => switch (widget.role) {
+        'Operations Admin' =>
+          'Monitor the full supply chain, approve stock actions, coordinate partners, and review alerts across the network.',
+        'Supplier' =>
+          'Track supplied stock, manage outgoing replenishment orders, and coordinate dispatch commitments with retail partners.',
+        'Retailer' =>
+          'Create replenishment requests, follow order progress, and coordinate supplier relationships for store continuity.',
+        'Warehouse Officer' =>
+          'Update stock movement, confirm receiving and dispatch, and respond to low-stock alerts from the warehouse floor.',
+        _ =>
+          'Track inventory, orders, and operational alerts from one mobile workspace.',
+      };
+
+  List<Color> get _heroGradient => switch (widget.role) {
+        'Operations Admin' => const [Color(0xFF0F172A), Color(0xFF1D4ED8), Color(0xFF38BDF8)],
+        'Supplier' => const [Color(0xFF14532D), Color(0xFF0F766E), Color(0xFF6EE7B7)],
+        'Retailer' => const [Color(0xFF7C2D12), Color(0xFFF97316), Color(0xFFFDE68A)],
+        'Warehouse Officer' => const [Color(0xFF3F3F46), Color(0xFF52525B), Color(0xFFA1A1AA)],
+        _ => const [Color(0xFFF68B1E), Color(0xFFF4A261), Color(0xFFFFD6A5)],
+      };
+
+  Color get _roleAccent => switch (widget.role) {
+        'Operations Admin' => const Color(0xFF1D4ED8),
+        'Supplier' => const Color(0xFF0F766E),
+        'Retailer' => const Color(0xFFF97316),
+        'Warehouse Officer' => const Color(0xFF52525B),
+        _ => const Color(0xFFF68B1E),
+      };
+
+  List<_MetricItem> get _roleMetrics {
+    final totalStock = _inventory.fold<int>(0, (sum, item) => sum + item.stockLevel);
+    final inventoryValue = _inventory.fold<double>(
+      0,
+      (sum, item) => sum + (item.stockLevel * item.priceKsh),
+    );
+
+    if (_isAdmin) {
+      return [
+        _MetricItem(title: 'Active Staff Role', value: widget.role, subtitle: widget.userName),
+        _MetricItem(title: 'Network Alerts', value: '${_notifications.where((n) => !n.read).length}', subtitle: 'Across operations'),
+        _MetricItem(title: 'Open Orders', value: '${_orders.length}', subtitle: 'Awaiting decisions'),
+        _MetricItem(title: 'Stock Value', value: _money.format(inventoryValue), subtitle: 'System-wide'),
+      ];
+    }
+
+    if (_isSupplier) {
+      return [
+        _MetricItem(title: 'Supplier Stock', value: '$totalStock', subtitle: widget.organization),
+        _MetricItem(title: 'Dispatch Queue', value: '${_orders.length}', subtitle: 'Orders to fulfill'),
+        _MetricItem(
+          title: 'Simulated Cashouts',
+          value: '${_cashouts.length}',
+          subtitle: 'Recorded payout requests',
+        ),
+        _MetricItem(title: 'Low Stock', value: '${_alerts.length}', subtitle: 'Items to replenish'),
+      ];
+    }
+
+    if (_isRetailer) {
+      return [
+        _MetricItem(title: 'Requested Orders', value: '${_orders.length}', subtitle: widget.organization),
+        _MetricItem(title: 'Critical Alerts', value: '${_alerts.where((a) => a.severity == 'critical').length}', subtitle: 'Store risk'),
+        _MetricItem(title: 'Partner Links', value: '${_partners.length}', subtitle: 'Active suppliers'),
+        _MetricItem(title: 'Restock Budget', value: _money.format(153000), subtitle: 'Planned cycle'),
+      ];
+    }
+
+    return [
+      _MetricItem(title: 'Warehouse Units', value: '$totalStock', subtitle: widget.organization),
+      _MetricItem(title: 'Receiving Tasks', value: '${_orders.length}', subtitle: 'Pending handling'),
+      _MetricItem(title: 'Alerted Bins', value: '${_alerts.length}', subtitle: 'Need floor action'),
+      _MetricItem(title: 'Tracked Value', value: _money.format(inventoryValue), subtitle: 'Physical stock'),
+    ];
+  }
+
+  _InsightBanner get _priorityBanner {
+    if (_isAdmin) {
+      return const _InsightBanner(
+        color: Color(0xFF1D4ED8),
+        title: 'Admin Priority',
+        body: 'Review partner performance, approve replenishment actions, and keep low-stock incidents below service risk level.',
+      );
+    }
+    if (_isSupplier) {
+      return const _InsightBanner(
+        color: Color(0xFF0F766E),
+        title: 'Supplier Priority',
+        body: 'Focus on dispatch readiness, partner confirmations, and outgoing stock commitments for retailer continuity.',
+      );
+    }
+    if (_isRetailer) {
+      return const _InsightBanner(
+        color: Color(0xFFF97316),
+        title: 'Retailer Priority',
+        body: 'Raise replenishment orders early, follow supplier responses, and prevent shelf gaps from low-stock items.',
+      );
+    }
+    return const _InsightBanner(
+      color: Color(0xFF52525B),
+      title: 'Warehouse Priority',
+      body: 'Keep warehouse counts accurate, move urgent stock first, and clear receiving and dispatch bottlenecks.',
+    );
+  }
+
+  List<_ActivityData> get _roleActivities {
+    if (_isAdmin) {
+      return [
+        _ActivityData(title: 'Operations Review', subtitle: 'Multi-role coordination in progress', status: 'Admin', statusColor: _roleAccent),
+        ..._inventory.take(2).map((item) => _ActivityData(
+              title: item.name,
+              subtitle: '${item.location} | Updated ${item.lastUpdated}',
+              status: item.isLowStock ? 'Escalate' : 'Stable',
+              statusColor: item.isLowStock ? Colors.red : _roleAccent,
+            )),
+      ];
+    }
+    if (_isSupplier) {
+      return _orders.take(3).map((order) => _ActivityData(
+            title: order.partnerName,
+            subtitle: '${order.orderNumber} | Requested ${order.requestedAt}',
+            status: order.status,
+            statusColor: _roleAccent,
+          )).toList();
+    }
+    if (_isRetailer) {
+      return _partners.take(3).map((partner) => _ActivityData(
+            title: partner.name,
+            subtitle: '${partner.region} | Contact ${partner.contact}',
+            status: partner.type.name,
+            statusColor: _roleAccent,
+          )).toList();
+    }
+    return _inventory.take(3).map((item) => _ActivityData(
+          title: item.name,
+          subtitle: '${item.location} | SKU ${item.sku}',
+          status: item.stockLevel <= item.reorderPoint ? 'Check Bin' : 'Counted',
+          statusColor: item.stockLevel <= item.reorderPoint ? Colors.red : _roleAccent,
+        )).toList();
+  }
+
+  List<_RoleAction> get _quickActions {
+    final actions = <_RoleAction>[
+      if (_canRegisterUsers)
+        _RoleAction(
+          label: 'Register User',
+          icon: Icons.person_add_alt_1,
+          onTap: () {
+            Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => const RegisterPage(),
+              ),
+            );
+          },
+        ),
+      if (_canViewInventory)
+        _RoleAction(
+          label: 'Update Stock',
+          icon: Icons.sync_alt,
+          onTap: _showStockUpdateForm,
+        ),
+      _RoleAction(
+        label: 'Create Order',
+        icon: Icons.add_shopping_cart,
+        onTap: _showOrderForm,
+      ),
+      if (_canManageCashout)
+        _RoleAction(
+          label: 'Cashout',
+          icon: Icons.account_balance_wallet_outlined,
+          onTap: _showCashoutForm,
+        ),
+      if (_canViewPartners)
+        _RoleAction(
+          label: 'Add Partner',
+          icon: Icons.groups_2_outlined,
+          onTap: _showPartnerOnboardingForm,
+        ),
+      _RoleAction(
+        label: 'Sign Out',
+        icon: Icons.logout,
+        onTap: _signOut,
+      ),
+    ];
+
+    return actions;
+  }
+
+  List<NavigationDestination> get _destinations => [
+        const NavigationDestination(
+          icon: Icon(Icons.space_dashboard_outlined),
+          selectedIcon: Icon(Icons.space_dashboard),
+          label: 'Dashboard',
+        ),
+        if (_canViewInventory)
+          const NavigationDestination(
+            icon: Icon(Icons.inventory_2_outlined),
+            selectedIcon: Icon(Icons.inventory_2),
+            label: 'Inventory',
+          ),
+        const NavigationDestination(
+          icon: Icon(Icons.receipt_long_outlined),
+          selectedIcon: Icon(Icons.receipt_long),
+          label: 'Orders',
+        ),
+        if (_canViewPartners)
+          const NavigationDestination(
+            icon: Icon(Icons.handshake_outlined),
+            selectedIcon: Icon(Icons.handshake),
+            label: 'Partners',
+          ),
+        const NavigationDestination(
+          icon: Icon(Icons.notifications_active_outlined),
+          selectedIcon: Icon(Icons.notifications_active),
+          label: 'Alerts',
+        ),
+      ];
+
+  List<String> get _pageKeys => [
+        'dashboard',
+        if (_canViewInventory) 'inventory',
+        'orders',
+        if (_canViewPartners) 'partners',
+        'alerts',
+      ];
+
+  List<Widget> get _pages => [
+        _buildDashboard(),
+        if (_canViewInventory) _buildInventoryPage(),
+        _buildOrdersPage(),
+        if (_canViewPartners) _buildPartnersPage(),
+        _buildAlertsPage(),
+      ];
 
   @override
   void initState() {
     super.initState();
-    _inventory = List<InventoryItem>.from(inventoryItems);
-    _orders = List<SupplyOrder>.from(supplyOrders);
-    _partners = List<Partner>.from(partners);
+    _inventory = <InventoryItem>[];
+    _orders = <SupplyOrder>[];
+    _partners = <Partner>[];
+    _cashouts = <CashoutRecord>[];
+    _cashoutOptions = <CashoutOption>[];
+    _notifications = <SupplyNotification>[];
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadBackendData();
     });
+    _liveRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      _refreshLiveData();
+    });
+  }
+
+  @override
+  void dispose() {
+    _liveRefreshTimer?.cancel();
+    super.dispose();
   }
 
   List<StockAlert> get _alerts => _inventory
@@ -88,44 +367,50 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
       );
     }
 
-    final pages = [
-      _buildDashboard(),
-      _buildInventoryPage(),
-      _buildOrdersPage(),
-      _buildPartnersPage(),
-      _buildAlertsPage(),
-    ];
-
     return Scaffold(
       backgroundColor: const Color(0xFFF4F6F8),
-      body: SafeArea(child: pages[_currentIndex]),
+      appBar: AppBar(
+        title: Text(widget.role),
+        actions: [
+          if (_lastSyncAt != null)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Text(
+                  _liveSyncing ? 'Syncing...' : 'Live ${DateFormat.Hm().format(_lastSyncAt!)}',
+                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ),
+          IconButton(
+            onPressed: _signOut,
+            icon: const Icon(Icons.logout),
+            tooltip: 'Log out',
+          ),
+        ],
+      ),
+      body: SafeArea(child: _pages[_currentIndex]),
       bottomNavigationBar: NavigationBar(
         height: 74,
         selectedIndex: _currentIndex,
         onDestinationSelected: (index) => setState(() => _currentIndex = index),
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.space_dashboard_outlined), selectedIcon: Icon(Icons.space_dashboard), label: 'Dashboard'),
-          NavigationDestination(icon: Icon(Icons.inventory_2_outlined), selectedIcon: Icon(Icons.inventory_2), label: 'Inventory'),
-          NavigationDestination(icon: Icon(Icons.receipt_long_outlined), selectedIcon: Icon(Icons.receipt_long), label: 'Orders'),
-          NavigationDestination(icon: Icon(Icons.handshake_outlined), selectedIcon: Icon(Icons.handshake), label: 'Partners'),
-          NavigationDestination(icon: Icon(Icons.notifications_active_outlined), selectedIcon: Icon(Icons.notifications_active), label: 'Alerts'),
-        ],
+        destinations: _destinations,
       ),
-      floatingActionButton: _currentIndex == 1
+      floatingActionButton: _pageKeys[_currentIndex] == 'inventory' && _canViewInventory
           ? FloatingActionButton.extended(
               onPressed: _showStockUpdateForm,
               backgroundColor: const Color(0xFFF68B1E),
               label: const Text('Update Stock'),
               icon: const Icon(Icons.edit_note),
             )
-          : _currentIndex == 2
+          : _pageKeys[_currentIndex] == 'orders'
               ? FloatingActionButton.extended(
                   onPressed: _showOrderForm,
                   backgroundColor: const Color(0xFF0F766E),
                   label: const Text('New Order'),
                   icon: const Icon(Icons.add_shopping_cart),
                 )
-              : _currentIndex == 3
+              : _pageKeys[_currentIndex] == 'partners' && _canViewPartners
                   ? FloatingActionButton.extended(
                       onPressed: _showPartnerMessageForm,
                       backgroundColor: const Color(0xFF264653),
@@ -136,17 +421,26 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
     );
   }
 
-  Future<void> _loadBackendData() async {
-    setState(() {
-      _loading = true;
-      _loadError = null;
-    });
+  Future<void> _loadBackendData({bool showLoading = true}) async {
+    if (showLoading) {
+      setState(() {
+        _loading = true;
+        _loadError = null;
+      });
+    } else if (mounted) {
+      setState(() {
+        _liveSyncing = true;
+      });
+    }
 
     try {
       final api = context.read<ApiClient>();
       final inventoryResponse = await api.get('/scm/inventory');
       final ordersResponse = await api.get('/scm/orders');
       final partnersResponse = await api.get('/scm/partners');
+      final cashoutsResponse = await api.get('/scm/cashouts');
+      final cashoutOptionsResponse = await api.get('/scm/cashout-options');
+      final notificationsResponse = await api.get('/scm/notifications');
 
       final inventory = (inventoryResponse.data['data'] as List<dynamic>)
           .map((item) => InventoryItem.fromJson(Map<String, dynamic>.from(item as Map)))
@@ -157,29 +451,44 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
       final partners = (partnersResponse.data['data'] as List<dynamic>)
           .map((item) => Partner.fromJson(Map<String, dynamic>.from(item as Map)))
           .toList();
+      final cashouts = (cashoutsResponse.data['data'] as List<dynamic>)
+          .map((item) => CashoutRecord.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
+      final cashoutOptions = (cashoutOptionsResponse.data['data'] as List<dynamic>)
+          .map((item) => CashoutOption.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
+      final notifications = (notificationsResponse.data['data'] as List<dynamic>)
+          .map((item) => SupplyNotification.fromJson(Map<String, dynamic>.from(item as Map)))
+          .toList();
 
       if (!mounted) return;
       setState(() {
         _inventory = inventory;
         _orders = orders;
         _partners = partners;
+        _cashouts = cashouts;
+        _cashoutOptions = cashoutOptions;
+        _notifications = notifications;
         _loading = false;
+        _liveSyncing = false;
+        _lastSyncAt = DateTime.now();
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _loading = false;
+        _liveSyncing = false;
         _loadError = 'Unable to connect to the SCM backend. Start the backend server and try again.';
       });
     }
   }
 
+  Future<void> _refreshLiveData() async {
+    if (!mounted) return;
+    await _loadBackendData(showLoading: false);
+  }
+
   Widget _buildDashboard() {
-    final totalStock = _inventory.fold<int>(0, (sum, item) => sum + item.stockLevel);
-    final inventoryValue = _inventory.fold<double>(
-      0,
-      (sum, item) => sum + (item.stockLevel * item.priceKsh),
-    );
     return ListView(
       key: const ValueKey('dashboard'),
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
@@ -187,33 +496,36 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
         Container(
           padding: const EdgeInsets.all(22),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              colors: [Color(0xFFF68B1E), Color(0xFFF4A261), Color(0xFFFFD6A5)],
+            gradient: LinearGradient(
+              colors: _heroGradient,
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
             ),
             borderRadius: BorderRadius.circular(24),
-            boxShadow: const [
+            boxShadow: [
               BoxShadow(
-                color: Color(0x33F68B1E),
+                color: _roleAccent.withValues(alpha: 0.22),
                 blurRadius: 18,
-                offset: Offset(0, 10),
+                offset: const Offset(0, 10),
               ),
             ],
           ),
-          child: const Column(
+          child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('SupplySync SCM', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w700)),
-              SizedBox(height: 8),
               Text(
-                'Retail supply chain operations on phone.',
-                style: TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900),
+                '${widget.organization} | ${widget.role}',
+                style: const TextStyle(color: Colors.white70, fontWeight: FontWeight.w700),
               ),
-              SizedBox(height: 10),
+              const SizedBox(height: 8),
               Text(
-                'Track inventory, update availability, process orders, and coordinate suppliers with retailers in real time.',
-                style: TextStyle(color: Colors.white, height: 1.4),
+                _roleHeadline,
+                style: const TextStyle(color: Colors.white, fontSize: 24, fontWeight: FontWeight.w900),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                _roleBody,
+                style: const TextStyle(color: Colors.white, height: 1.4),
               ),
             ],
           ),
@@ -226,12 +538,16 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           childAspectRatio: 1.02,
-          children: [
-            _MetricCard(title: 'Total Units', value: '$totalStock', subtitle: 'Across warehouses'),
-            _MetricCard(title: 'Low Stock Alerts', value: '${_alerts.length}', subtitle: 'Need action'),
-            _MetricCard(title: 'Open Orders', value: '${_orders.length}', subtitle: 'Supplier and retailer'),
-            _MetricCard(title: 'Inventory Value', value: _money.format(inventoryValue), subtitle: 'Current stock'),
-          ],
+          children: _roleMetrics
+              .map(
+                (metric) => _MetricCard(
+                  title: metric.title,
+                  value: metric.value,
+                  subtitle: metric.subtitle,
+                  accentColor: _roleAccent,
+                ),
+              )
+              .toList(),
         ),
         const SizedBox(height: 20),
         const Text('Quick Actions', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
@@ -239,60 +555,30 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
         Wrap(
           spacing: 10,
           runSpacing: 10,
-          children: [
-            _ActionCard(
-              label: 'Login',
-              icon: Icons.lock_outline,
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const LoginPage(),
-                  ),
-                );
-              },
-            ),
-            _ActionCard(
-              label: 'Register',
-              icon: Icons.person_add_alt_1,
-              onTap: () {
-                Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => const RegisterPage(),
-                  ),
-                );
-              },
-            ),
-            _ActionCard(
-              label: 'Update Stock',
-              icon: Icons.sync_alt,
-              onTap: _showStockUpdateForm,
-            ),
-            _ActionCard(
-              label: 'Create Order',
-              icon: Icons.add_shopping_cart,
-              onTap: _showOrderForm,
-            ),
-            _ActionCard(
-              label: 'Cashout',
-              icon: Icons.account_balance_wallet_outlined,
-              onTap: _showCashoutForm,
-            ),
-            _ActionCard(
-              label: 'Add Partner',
-              icon: Icons.groups_2_outlined,
-              onTap: _showPartnerOnboardingForm,
-            ),
-          ],
+          children: _quickActions
+              .map(
+                (action) => _ActionCard(
+                  label: action.label,
+                  icon: action.icon,
+                  onTap: action.onTap,
+                ),
+              )
+              .toList(),
         ),
         const SizedBox(height: 20),
-        const Text('Recent Activity', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+        _priorityBanner,
+        const SizedBox(height: 20),
+        Text(
+          _isRetailer ? 'Supplier Activity' : _isSupplier ? 'Dispatch Activity' : _isWarehouseOfficer ? 'Warehouse Activity' : 'Recent Activity',
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+        ),
         const SizedBox(height: 12),
-        ..._inventory.take(3).map(
+        ..._roleActivities.map(
           (item) => _ActivityTile(
-            title: item.name,
-            subtitle: '${item.location} | Updated ${item.lastUpdated}',
-            status: item.isLowStock ? 'Low stock' : 'Healthy',
-            statusColor: item.isLowStock ? Colors.red : const Color(0xFF0F766E),
+            title: item.title,
+            subtitle: item.subtitle,
+            status: item.status,
+            statusColor: item.statusColor,
           ),
         ),
         const SizedBox(height: 20),
@@ -443,9 +729,9 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 120),
       children: [
-        const Text('Order Processing', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+        const Text('Automated Order Routing', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
-        const Text('Create, approve, dispatch, and complete supplier-to-retailer orders from the phone app.'),
+        const Text('Monitor routed orders, distribution stages, courier assignment, and delivery progress in near real time.'),
         const SizedBox(height: 16),
         ..._orders.map(
           (order) => Card(
@@ -457,9 +743,10 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                 backgroundColor: const Color(0xFFFFF0E0),
                 child: Text(order.items.toString(), style: const TextStyle(color: Color(0xFFF68B1E), fontWeight: FontWeight.w700)),
               ),
-              title: Text('${order.id} • ${order.partnerName}'),
+              title: Text('${order.orderNumber} • ${order.partnerName}'),
               subtitle: Text('${order.status} • ${order.requestedAt}'),
               trailing: Text(_money.format(order.totalKsh)),
+              isThreeLine: true,
             ),
           ),
         ),
@@ -530,10 +817,42 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
       key: const ValueKey('alerts'),
       padding: const EdgeInsets.all(16),
       children: [
-        const Text('Low-Stock Alerts', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
+        const Text('Automated Alerts', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800)),
         const SizedBox(height: 8),
-        const Text('Receive and act on stock risks before replenishment delays affect fulfillment.'),
+        const Text('Receive automated reorder alerts and live order-status updates without manual refresh.'),
         const SizedBox(height: 16),
+        if (_notifications.isNotEmpty) ...[
+          const Text('Live Notifications', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+          ..._notifications.take(6).map(
+            (notification) => Card(
+              margin: const EdgeInsets.only(bottom: 12),
+              child: ListTile(
+                leading: CircleAvatar(
+                  backgroundColor: notification.severity == 'critical'
+                      ? const Color(0xFFFDE2E1)
+                      : notification.severity == 'success'
+                          ? const Color(0xFFE8F5E9)
+                          : const Color(0xFFEAF2FF),
+                  child: Icon(
+                    notification.type == 'inventory' ? Icons.inventory_2_outlined : Icons.local_shipping_outlined,
+                    color: notification.severity == 'critical'
+                        ? Colors.red
+                        : notification.severity == 'success'
+                            ? const Color(0xFF0F766E)
+                            : const Color(0xFF1D4ED8),
+                  ),
+                ),
+                title: Text(notification.title),
+                subtitle: Text('${notification.message}\n${notification.createdAt}'),
+                isThreeLine: true,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text('Reorder Risk', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 10),
+        ],
         if (_alerts.isEmpty)
           const _InsightBanner(
             color: Color(0xFF0F766E),
@@ -565,6 +884,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showStockUpdateForm({InventoryItem? prefill}) {
+    final formKey = GlobalKey<FormState>();
     final quantityController = TextEditingController(
       text: prefill?.stockLevel.toString() ?? '',
     );
@@ -583,10 +903,12 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
           child: StatefulBuilder(
             builder: (context, setModalState) {
               return SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                     const Text('Update Stock Availability', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 16),
                     DropdownButtonFormField<String>(
@@ -602,12 +924,26 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                       controller: quantityController,
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(labelText: 'New stock level'),
+                      validator: (value) {
+                        final parsed = int.tryParse(value ?? '');
+                        if (parsed == null || parsed < 0) {
+                          return 'Enter a valid stock level';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: thresholdController,
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(labelText: 'Low-stock threshold'),
+                      validator: (value) {
+                        final parsed = int.tryParse(value ?? '');
+                        if (parsed == null || parsed <= 0) {
+                          return 'Enter a valid threshold';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
@@ -626,25 +962,20 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: const Color(0xFFF68B1E)),
                         onPressed: () async {
-                          final stockLevel = int.tryParse(quantityController.text);
-                          final reorderPoint = int.tryParse(thresholdController.text);
-
-                          if (stockLevel == null || reorderPoint == null) {
-                            _showSnackBar('Enter valid stock and threshold values.');
-                            return;
-                          }
+                          if (!formKey.currentState!.validate()) return;
 
                           Navigator.pop(context);
                           await _submitStockUpdate(
                             inventoryId: selectedItem,
-                            stockLevel: stockLevel,
-                            reorderPoint: reorderPoint,
+                            stockLevel: int.parse(quantityController.text),
+                            reorderPoint: int.parse(thresholdController.text),
                           );
                         },
                         child: const Text('Save Update'),
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -655,6 +986,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showOrderForm({InventoryItem? prefill}) {
+    final formKey = GlobalKey<FormState>();
     final partnerController = TextEditingController(
       text: _partners.isEmpty ? '' : _partners.first.name,
     );
@@ -675,31 +1007,43 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
         return Padding(
           padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).viewInsets.bottom + 16),
           child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            child: Form(
+              key: formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 const Text('Create Supply Order', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: partnerController,
                   decoration: const InputDecoration(labelText: 'Supplier or retailer name'),
+                  validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a partner name' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: productController,
                   decoration: const InputDecoration(labelText: 'Product'),
+                  validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a product name' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: quantityController,
                   keyboardType: TextInputType.number,
                   decoration: const InputDecoration(labelText: 'Quantity'),
+                  validator: (value) {
+                    final parsed = int.tryParse(value ?? '');
+                    if (parsed == null || parsed < 1) {
+                      return 'Enter a valid quantity';
+                    }
+                    return null;
+                  },
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: locationController,
                   decoration: const InputDecoration(labelText: 'Fulfillment location'),
+                  validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a fulfillment location' : null,
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
@@ -707,30 +1051,21 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                   child: FilledButton(
                     style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
                     onPressed: () async {
-                      final quantity = int.tryParse(quantityController.text);
-                      if (quantity == null || quantity < 1) {
-                        _showSnackBar('Enter a valid quantity.');
-                        return;
-                      }
+                      if (!formKey.currentState!.validate()) return;
 
                       Navigator.pop(context);
                       await _submitOrder(
-                        partnerName: partnerController.text.trim().isEmpty
-                            ? 'Retail Partner'
-                            : partnerController.text.trim(),
-                        product: productController.text.trim().isEmpty
-                            ? (prefill?.name ?? 'General Stock')
-                            : productController.text.trim(),
-                        quantity: quantity,
-                        fulfillmentLocation: locationController.text.trim().isEmpty
-                            ? 'Warehouse A'
-                            : locationController.text.trim(),
+                        partnerName: partnerController.text.trim(),
+                        product: productController.text.trim(),
+                        quantity: int.parse(quantityController.text),
+                        fulfillmentLocation: locationController.text.trim(),
                       );
                     },
                     child: const Text('Submit Order'),
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -739,6 +1074,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showPartnerMessageForm() {
+    final formKey = GlobalKey<FormState>();
     final partnerController = TextEditingController(
       text: _partners.isEmpty ? '' : _partners.first.name,
     );
@@ -756,26 +1092,31 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
         return Padding(
           padding: EdgeInsets.fromLTRB(16, 16, 16, MediaQuery.of(context).viewInsets.bottom + 16),
           child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
+            child: Form(
+              key: formKey,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 const Text('Supplier / Retailer Interaction', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                 const SizedBox(height: 16),
                 TextFormField(
                   controller: partnerController,
                   decoration: const InputDecoration(labelText: 'Partner'),
+                  validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a partner name' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: subjectController,
                   decoration: const InputDecoration(labelText: 'Subject'),
+                  validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a subject' : null,
                 ),
                 const SizedBox(height: 12),
                 TextFormField(
                   controller: messageController,
                   maxLines: 4,
                   decoration: const InputDecoration(labelText: 'Message'),
+                  validator: (value) => (value == null || value.trim().length < 5) ? 'Enter a complete message' : null,
                 ),
                 const SizedBox(height: 16),
                 SizedBox(
@@ -783,12 +1124,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                   child: FilledButton(
                     style: FilledButton.styleFrom(backgroundColor: const Color(0xFF264653)),
                     onPressed: () async {
-                      if (partnerController.text.trim().isEmpty ||
-                          subjectController.text.trim().isEmpty ||
-                          messageController.text.trim().isEmpty) {
-                        _showSnackBar('Complete the partner message form first.');
-                        return;
-                      }
+                      if (!formKey.currentState!.validate()) return;
 
                       Navigator.pop(context);
                       await _submitPartnerMessage(
@@ -800,7 +1136,8 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                     child: const Text('Send Message'),
                   ),
                 ),
-              ],
+                ],
+              ),
             ),
           ),
         );
@@ -809,6 +1146,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showPartnerOnboardingForm() {
+    final formKey = GlobalKey<FormState>();
     final companyController = TextEditingController();
     final contactController = TextEditingController();
     final phoneController = TextEditingController();
@@ -824,15 +1162,18 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
           child: StatefulBuilder(
             builder: (context, setModalState) {
               return SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                     const Text('Partner Onboarding', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: companyController,
                       decoration: const InputDecoration(labelText: 'Business name'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a business name' : null,
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
@@ -848,17 +1189,20 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                     TextFormField(
                       controller: contactController,
                       decoration: const InputDecoration(labelText: 'Contact person'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a contact person' : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: phoneController,
                       keyboardType: TextInputType.phone,
                       decoration: const InputDecoration(labelText: 'Phone number'),
+                      validator: (value) => (value == null || value.trim().length < 10) ? 'Enter a valid phone number' : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: regionController,
                       decoration: const InputDecoration(labelText: 'Region'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a region' : null,
                     ),
                     const SizedBox(height: 16),
                     SizedBox(
@@ -866,26 +1210,20 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: const Color(0xFF264653)),
                         onPressed: () async {
-                          if (companyController.text.trim().isEmpty) {
-                            _showSnackBar('Enter a business name.');
-                            return;
-                          }
+                          if (!formKey.currentState!.validate()) return;
                           Navigator.pop(context);
                           await _submitPartner(
                             name: companyController.text.trim(),
                             type: partnerType,
-                            region: regionController.text.trim().isEmpty
-                                ? 'Nairobi'
-                                : regionController.text.trim(),
-                            contact: phoneController.text.trim().isEmpty
-                                ? '+254 700 000 000'
-                                : phoneController.text.trim(),
+                            region: regionController.text.trim(),
+                            contact: phoneController.text.trim(),
                           );
                         },
                         child: const Text('Add Partner'),
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -896,6 +1234,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showCheckoutForm(SupplyOrder order) {
+    final formKey = GlobalKey<FormState>();
     final deliveryController = TextEditingController(text: 'Central Dispatch Hub');
     final contactController = TextEditingController(text: '+254 700 555 010');
     String paymentMethod = 'Bank Transfer';
@@ -910,25 +1249,29 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
           child: StatefulBuilder(
             builder: (context, setModalState) {
               return SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                     const Text('Order Checkout & Approval', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 8),
-                    Text('${order.id} | ${order.partnerName}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                    Text('${order.orderNumber} | ${order.partnerName}', style: const TextStyle(fontWeight: FontWeight.w700)),
                     const SizedBox(height: 6),
                     Text('Order value: ${_money.format(order.totalKsh)}'),
                     const SizedBox(height: 16),
                     TextFormField(
                       controller: deliveryController,
                       decoration: const InputDecoration(labelText: 'Delivery / dispatch location'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a delivery location' : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: contactController,
                       keyboardType: TextInputType.phone,
                       decoration: const InputDecoration(labelText: 'Receiving contact'),
+                      validator: (value) => (value == null || value.trim().length < 5) ? 'Enter a valid contact' : null,
                     ),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
@@ -954,11 +1297,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                       child: FilledButton(
                         style: FilledButton.styleFrom(backgroundColor: const Color(0xFF0F766E)),
                         onPressed: () async {
-                          if (deliveryController.text.trim().isEmpty ||
-                              contactController.text.trim().isEmpty) {
-                            _showSnackBar('Complete the checkout form first.');
-                            return;
-                          }
+                          if (!formKey.currentState!.validate()) return;
 
                           Navigator.pop(context);
                           await _submitCheckout(
@@ -972,7 +1311,8 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                         child: const Text('Approve Checkout'),
                       ),
                     ),
-                  ],
+                    ],
+                  ),
                 ),
               );
             },
@@ -983,11 +1323,24 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   }
 
   void _showCashoutForm() {
+    final formKey = GlobalKey<FormState>();
     final amountController = TextEditingController(text: '15000');
-    final phoneController = TextEditingController(text: '+254700123456');
-    final accountNameController = TextEditingController(text: 'SupplySync Operations');
-    final noteController = TextEditingController(text: 'Demo payout request');
-    String payoutMethod = 'Dummy M-Pesa';
+    final destinationController = TextEditingController(text: '522522 / ACC1048');
+    final accountNameController = TextEditingController(text: 'SupplyChain-Plus');
+    final noteController = TextEditingController(text: 'Lecturer demo payout request');
+    final options = _cashoutOptions.isNotEmpty
+        ? _cashoutOptions
+        : const [
+            CashoutOption(
+              value: 'MPESA_PAYBILL',
+              label: 'M-Pesa Paybill',
+              channel: 'M-Pesa',
+              destinationHint: 'Paybill number + account number',
+              instructions: 'Simulation only.',
+              simulated: true,
+            ),
+          ];
+    CashoutOption selectedOption = options.first;
 
     showModalBottomSheet<void>(
       context: context,
@@ -998,10 +1351,12 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
           child: StatefulBuilder(
             builder: (context, setModalState) {
               return SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+                child: Form(
+                  key: formKey,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                     Container(
                       padding: const EdgeInsets.all(16),
                       decoration: BoxDecoration(
@@ -1015,7 +1370,7 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                           const SizedBox(height: 6),
                           Text(_money.format(84250), style: const TextStyle(fontSize: 28, fontWeight: FontWeight.w900)),
                           const SizedBox(height: 6),
-                          const Text('Demo-only payout flow. No real M-Pesa transaction will be made.'),
+                          const Text('All payout channels below are simulated only. No real payment will be made.'),
                         ],
                       ),
                     ),
@@ -1023,38 +1378,76 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                     const Text('Cashout Request', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      initialValue: payoutMethod,
+                      initialValue: selectedOption.value,
                       decoration: const InputDecoration(labelText: 'Payout method'),
-                      items: const [
-                        DropdownMenuItem(value: 'Dummy M-Pesa', child: Text('Dummy M-Pesa')),
-                        DropdownMenuItem(value: 'Bank Transfer', child: Text('Bank Transfer')),
-                      ],
-                      onChanged: (value) => setModalState(() => payoutMethod = value ?? payoutMethod),
+                      items: options
+                          .map(
+                            (option) => DropdownMenuItem(
+                              value: option.value,
+                              child: Text(option.label),
+                            ),
+                          )
+                          .toList(),
+                      onChanged: (value) => setModalState(() {
+                        selectedOption = options.firstWhere(
+                          (option) => option.value == value,
+                          orElse: () => selectedOption,
+                        );
+                      }),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(18),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${selectedOption.label} | ${selectedOption.channel}',
+                            style: const TextStyle(fontWeight: FontWeight.w800),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(selectedOption.instructions),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: amountController,
                       keyboardType: TextInputType.number,
                       decoration: const InputDecoration(labelText: 'Amount (KSh)'),
+                      validator: (value) {
+                        final parsed = double.tryParse(value ?? '');
+                        if (parsed == null || parsed <= 0) {
+                          return 'Enter a valid amount';
+                        }
+                        return null;
+                      },
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: accountNameController,
                       decoration: const InputDecoration(labelText: 'Account name'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter an account name' : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
-                      controller: phoneController,
-                      keyboardType: TextInputType.phone,
+                      controller: destinationController,
                       decoration: InputDecoration(
-                        labelText: payoutMethod == 'Dummy M-Pesa' ? 'M-Pesa number' : 'Bank account / phone',
+                        labelText: selectedOption.destinationHint,
                       ),
+                      validator: (value) => (value == null || value.trim().length < 5) ? 'Enter a valid destination' : null,
                     ),
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: noteController,
                       maxLines: 3,
                       decoration: const InputDecoration(labelText: 'Reference note'),
+                      validator: (value) => (value == null || value.trim().length < 2) ? 'Enter a reference note' : null,
                     ),
                     const SizedBox(height: 16),
                     Container(
@@ -1063,8 +1456,8 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                         color: const Color(0xFFFFF4E8),
                         borderRadius: BorderRadius.circular(18),
                       ),
-                      child: const Text(
-                        'Dummy M-Pesa simulation: submitting this form only shows a success message for the demo.',
+                      child: Text(
+                        '${selectedOption.label} simulation: submitting this form stores a demo payout record only.',
                         style: TextStyle(color: Color(0xFF9A3412)),
                       ),
                     ),
@@ -1077,18 +1470,14 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                           padding: const EdgeInsets.symmetric(vertical: 16),
                         ),
                         onPressed: () async {
-                          final amount = double.tryParse(amountController.text);
-                          if (amount == null || amount <= 0) {
-                            _showSnackBar('Enter a valid cashout amount.');
-                            return;
-                          }
+                          if (!formKey.currentState!.validate()) return;
 
                           Navigator.pop(context);
                           await _submitCashout(
-                            method: payoutMethod,
-                            amountKsh: amount,
+                            method: selectedOption.label,
+                            amountKsh: double.parse(amountController.text),
                             accountName: accountNameController.text.trim(),
-                            destination: phoneController.text.trim(),
+                            destination: destinationController.text.trim(),
                             note: noteController.text.trim(),
                           );
                         },
@@ -1098,19 +1487,18 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
                     const SizedBox(height: 16),
                     const Text('Recent Cashout History', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 10),
-                    ...const [
-                      _CashoutHistoryTile(
-                        title: 'Dummy M-Pesa payout',
-                        amount: 'KSh 12,000',
-                        status: 'Completed',
-                      ),
-                      _CashoutHistoryTile(
-                        title: 'Bank transfer request',
-                        amount: 'KSh 25,500',
-                        status: 'Pending',
+                    if (_cashouts.isEmpty)
+                      const Text('No simulated cashouts yet.')
+                    else
+                      ..._cashouts.take(4).map(
+                        (cashout) => _CashoutHistoryTile(
+                          title: '${cashout.method} | ${cashout.reference}',
+                          amount: _money.format(cashout.amountKsh),
+                          status: cashout.status,
+                        ),
                       ),
                     ],
-                  ],
+                  ),
                 ),
               );
             },
@@ -1288,10 +1676,11 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
       );
 
       final cashout = Map<String, dynamic>.from(response.data['data'] as Map);
-      final simulation = cashout['mpesaSimulation'] as Map<String, dynamic>?;
+      final simulation = cashout['simulation'] as Map<String, dynamic>?;
       final message = simulation?['message'] as String? ??
           'Cashout request submitted via $method.';
 
+      await _loadBackendData();
       if (!mounted) return;
       _showSnackBar(message);
     } catch (_) {
@@ -1303,10 +1692,33 @@ class _SupplyChainAppShellState extends State<SupplyChainAppShell> {
   void _showSnackBar(String message) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
   }
+
+  Future<void> _signOut() async {
+    await context.read<ApiClient>().clearSession();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(
+        builder: (_) => const LoginPage(),
+      ),
+      (route) => false,
+    );
+  }
 }
 
-class _MetricCard extends StatelessWidget {
-  const _MetricCard({
+class _RoleAction {
+  const _RoleAction({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+}
+
+class _MetricItem {
+  const _MetricItem({
     required this.title,
     required this.value,
     required this.subtitle,
@@ -1315,6 +1727,34 @@ class _MetricCard extends StatelessWidget {
   final String title;
   final String value;
   final String subtitle;
+}
+
+class _ActivityData {
+  const _ActivityData({
+    required this.title,
+    required this.subtitle,
+    required this.status,
+    required this.statusColor,
+  });
+
+  final String title;
+  final String subtitle;
+  final String status;
+  final Color statusColor;
+}
+
+class _MetricCard extends StatelessWidget {
+  const _MetricCard({
+    required this.title,
+    required this.value,
+    required this.subtitle,
+    required this.accentColor,
+  });
+
+  final String title;
+  final String value;
+  final String subtitle;
+  final Color accentColor;
 
   @override
   Widget build(BuildContext context) {
@@ -1338,10 +1778,7 @@ class _MetricCard extends StatelessWidget {
           Container(
             width: 14,
             height: 14,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF68B1E),
-              shape: BoxShape.circle,
-            ),
+            decoration: BoxDecoration(color: accentColor, shape: BoxShape.circle),
           ),
           Text(title, style: const TextStyle(color: Colors.black54, fontWeight: FontWeight.w600)),
           Text(value, style: const TextStyle(fontSize: 23, fontWeight: FontWeight.w900)),

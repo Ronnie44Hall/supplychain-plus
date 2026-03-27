@@ -4,15 +4,15 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'core/network/api_client.dart';
 import 'features/auth/presentation/login_page.dart';
 
-class MarketplaceApp extends StatelessWidget {
-  const MarketplaceApp({super.key});
+class SupplyChainPlusApp extends StatelessWidget {
+  const SupplyChainPlusApp({super.key});
 
   @override
   Widget build(BuildContext context) {
     return RepositoryProvider(
       create: (_) => ApiClient(),
-      child: MaterialApp(
-        title: 'SupplySync SCM',
+        child: MaterialApp(
+        title: 'SupplyChain-Plus',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           colorScheme: ColorScheme.fromSeed(

@@ -1,6 +1,6 @@
 {
-    "name": "SupplySync SCM",
-    "short_name": "SupplySync",
+    "name": "SupplyChain-Plus",
+    "short_name": "SC-Plus",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

@@ -30,6 +30,19 @@ export const updateInventorySchema = z.object({
   })
 });
 
+export const createInventorySchema = z.object({
+  body: z.object({
+    name: z.string().min(2),
+    sku: z.string().min(2),
+    category: z.string().min(2),
+    stockLevel: z.number().int().nonnegative(),
+    reorderPoint: z.number().int().positive(),
+    priceKsh: z.number().positive(),
+    location: z.string().min(2),
+    imageUrl: z.string().url()
+  })
+});
+
 export const createOrderSchema = z.object({
   body: z.object({
     partnerName: z.string().min(2),
@@ -60,6 +73,15 @@ export const createPartnerSchema = z.object({
   })
 });
 
+export const updateOrderStatusSchema = z.object({
+  body: z.object({
+    status: z.enum(["Processing", "Awaiting Dispatch", "Dispatched", "Delivered"])
+  }),
+  params: z.object({
+    id: z.string().min(1)
+  })
+});
+
 export const partnerMessageSchema = z.object({
   body: z.object({
     partner: z.string().min(2),
@@ -70,7 +92,13 @@ export const partnerMessageSchema = z.object({
 
 export const cashoutSchema = z.object({
   body: z.object({
-    method: z.enum(["Dummy M-Pesa", "Bank Transfer"]),
+    method: z.enum([
+      "M-Pesa Paybill",
+      "M-Pesa Till Number",
+      "KCB Bank",
+      "Equity Bank",
+      "Family Bank"
+    ]),
     amountKsh: z.number().positive(),
     accountName: z.string().min(2),
     destination: z.string().min(5),
@@ -78,3 +106,27 @@ export const cashoutSchema = z.object({
   })
 });
 
+export const reviewCashoutSchema = z.object({
+  body: z.object({
+    decision: z.enum(["reviewed", "completed", "rejected"]),
+    note: z.string().min(2).optional()
+  }),
+  params: z.object({
+    id: z.string().min(1)
+  })
+});
+
+export const updateStaffStatusSchema = z.object({
+  body: z.object({
+    active: z.boolean()
+  }),
+  params: z.object({
+    id: z.string().min(1)
+  })
+});
+
+export const idParamSchema = z.object({
+  params: z.object({
+    id: z.string().min(1)
+  })
+});
